@@ -1,0 +1,193 @@
+!-----------------------------------------------------------------------------
+! (C) Crown copyright Met Office. All rights reserved.
+! The file LICENCE, distributed with this code, contains details of the terms
+! under which the code may be used.
+!-----------------------------------------------------------------------------
+
+!> @brief Test the conversion between physical and prognostic wind in LFRic
+module convert_w2_wind_kernel_mod_test
+
+  use constants_mod,                       only : i_def, r_def, l_def
+  use reference_element_mod,               only : W, S, E, N, B, T
+  use funit
+  use get_unit_test_m3x3_q3x3x3_sizes_mod, only : get_wtheta_m3x3_q3x3x3_size, &
+                                                  get_w2_m3x3_q3x3x3_size, &
+                                                  get_w3_m3x3_q3x3x3_size
+  use get_unit_test_m3x3_dofmap_mod,       only : get_wtheta_m3x3_dofmap, &
+                                                  get_w2_m3x3_dofmap, &
+                                                  get_w3_m3x3_dofmap
+
+  implicit none
+
+  private
+  public :: test_all
+
+contains
+
+  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  @Test
+  subroutine test_all()
+
+    use sci_convert_w2_wind_kernel_mod, only : sci_convert_w2_wind_code
+
+    implicit none
+
+    integer(kind=i_def) :: ncells
+    integer(kind=i_def) :: ndf_wt
+    integer(kind=i_def) :: ndf_w2
+    integer(kind=i_def) :: ndf_2d
+    integer(kind=i_def) :: undf_wt
+    integer(kind=i_def) :: undf_w2
+    integer(kind=i_def) :: undf_2d
+    integer(kind=i_def) :: nqp_h, nqp_v
+    integer(kind=i_def) :: dim_space, dim_space_diff
+    integer(kind=i_def) :: cell, i, j, k
+    integer(kind=i_def), allocatable :: map_wt(:,:)
+    integer(kind=i_def), allocatable :: map_w2(:,:)
+    integer(kind=i_def), allocatable :: map_2d(:,:)
+    integer(kind=i_def), allocatable :: face_selector_ew(:)
+    integer(kind=i_def), allocatable :: face_selector_ns(:)
+    real(kind=r_def) :: dz
+    real(kind=r_def) :: dS(3), v(3)
+    real(kind=r_def), allocatable :: u_out(:)
+    real(kind=r_def), allocatable :: u_in(:)
+    real(kind=r_def), allocatable :: detj_w2_above(:)
+    real(kind=r_def), allocatable :: detj_w2_below(:)
+    real(kind=r_def), allocatable :: dA(:)
+    real(kind=r_def), allocatable :: dzdx1(:)
+    real(kind=r_def), allocatable :: dzdx2(:)
+    real(kind=r_def), allocatable :: dzdx3_ov_detj(:)
+    real(kind=r_def), allocatable :: height(:)
+
+    integer(kind=i_def), parameter :: nlayers = 3
+    real(kind=r_def), parameter    :: dx = 2.0_r_def
+    real(kind=r_def), parameter    :: dy = 3.0_r_def
+    real(kind=r_def), parameter    :: dzdx = 0.3_r_def
+    real(kind=r_def), parameter    :: tol = 1.0e-6_r_def
+    logical(kind=l_def), parameter :: prog_to_phys = .false._l_def
+
+    ! Get sizes of everything
+    call get_wtheta_m3x3_q3x3x3_size( ndf_wt, undf_wt, ncells,          &
+                                      dim_space, dim_space_diff,        &
+                                      nqp_h, nqp_v,                     &
+                                      nlayers )
+
+    call get_w2_m3x3_q3x3x3_size( ndf_w2, undf_w2, ncells,              &
+                                  dim_space, dim_space_diff,            &
+                                  nqp_h, nqp_v,                         &
+                                  nlayers )
+
+    call get_w3_m3x3_q3x3x3_size( ndf_2d, undf_2d, ncells,              &
+                                  dim_space, dim_space_diff,            &
+                                  nqp_h, nqp_v,                         &
+                                  1 )
+
+    ! Setup maps
+    call get_wtheta_m3x3_dofmap(map_wt, nlayers)
+    call get_w2_m3x3_dofmap(map_w2, nlayers)
+    call get_w3_m3x3_dofmap(map_2d, 1)
+
+    allocate(u_in(undf_w2))
+    allocate(u_out(undf_w2))
+    allocate(detj_w2_above(undf_w2))
+    allocate(detj_w2_below(undf_w2))
+    allocate(dA(undf_w2))
+    allocate(dzdx1(undf_wt))
+    allocate(dzdx2(undf_wt))
+    allocate(dzdx3_ov_detj(undf_wt))
+    allocate(face_selector_ew(undf_2d))
+    allocate(face_selector_ns(undf_2d))
+    allocate(height(0:nlayers))
+
+    do k = 0, nlayers
+      height(k) = real(k**2, r_def)
+    end do
+
+    ! Initialise data
+    cell = 1
+    ! Initialise data
+    u_in(:) = 1.0_r_def
+    dzdx1(:) = dx * dzdx
+    dzdx2(:) = 0.0_r_def
+    dzdx3_ov_detj(:) = 1.0_r_def / (dx * dy)
+    ! Do computation on all faces
+    face_selector_ew(:) = 2_i_def
+    face_selector_ns(:) = 2_i_def
+    do j = 1, 3
+      do i = 1, 3
+        detj_w2_below(map_w2(B, cell)) = dx * dy * &
+                                      (height(1) - height(0))
+        do k = 1, nlayers
+          dz = height(k) - height(k-1)
+          detj_w2_below(map_w2(W, cell)+k-1) = dx * dy * dz
+          detj_w2_below(map_w2(S, cell)+k-1) = dx * dy * dz
+          detj_w2_below(map_w2(E, cell)+k-1) = dx * dy * dz
+          detj_w2_below(map_w2(N, cell)+k-1) = dx * dy * dz
+          detj_w2_below(map_w2(T, cell)+k-1) = dx * dy * dz
+          detj_w2_above(map_w2(W, cell)+k-1) = dx * dy * dz
+          detj_w2_above(map_w2(S, cell)+k-1) = dx * dy * dz
+          detj_w2_above(map_w2(E, cell)+k-1) = dx * dy * dz
+          detj_w2_above(map_w2(N, cell)+k-1) = dx * dy * dz
+          detj_w2_above(map_w2(B, cell)+k-1) = dx * dy * dz
+          dA(map_w2(W, cell)+k-1) = dy * dz
+          dA(map_w2(S, cell)+k-1) = dx * dz
+          dA(map_w2(E, cell)+k-1) = dy * dz
+          dA(map_w2(N, cell)+k-1) = dx * dz
+          dA(map_w2(B, cell)+k-1) = dy * dx * sqrt(1.0_r_def + dzdx**2)
+        end do
+        detj_w2_above(map_w2(T, cell)+nlayers-1) = dx * dy * &
+                                      (height(nlayers) - height(nlayers-1))
+        dA(map_w2(T, cell)+nlayers-1) = dy * dx * sqrt(1.0_r_def + dzdx**2)
+        cell = cell + 1
+      end do
+    end do
+
+    cell = 1
+    call sci_convert_w2_wind_code(nlayers,                                     &
+                                  u_out,                                       &
+                                  u_in,                                        &
+                                  detj_w2_above,                               &
+                                  detj_w2_below,                               &
+                                  dA,                                          &
+                                  dzdx1, dzdx2, dzdx3_ov_detj,                 &
+                                  face_selector_ew,                            &
+                                  face_selector_ns,                            &
+                                  prog_to_phys,                                &
+                                  ndf_w2, undf_w2, map_w2(:,cell),             &
+                                  ndf_wt, undf_wt, map_wt(:,cell),             &
+                                  ndf_2d, undf_2d, map_2d(:,cell)              &
+                                  )
+
+    dz = height(2) - height(1)
+    v(1) = u_in(map_w2(W, cell)+1)
+    v(2) = -u_in(map_w2(S, cell)+1)
+    v(3) = u_in(map_w2(B, cell)+1)
+    @assertEqual(dz*dy*v(1), u_out(map_w2(W, cell)+1), tol)
+    @assertEqual(-dz*dx*v(2), u_out(map_w2(S, cell)+1), tol)
+
+    ! inner product of area vector and wind vector for the bottom face
+    dS(1) = -dzdx * dx * dy
+    dS(2) = 0.0_r_def
+    dS(3) = dx * dy
+    @assertEqual(v(1)*dS(1) + v(2)*dS(2) + v(3)*dS(3), u_out(map_w2(B, cell)+1), tol)
+
+    deallocate(u_out)
+    deallocate(u_in)
+    deallocate(detj_w2_above)
+    deallocate(detj_w2_below)
+    deallocate(dA)
+    deallocate(dzdx1)
+    deallocate(dzdx2)
+    deallocate(dzdx3_ov_detj)
+    deallocate(face_selector_ew)
+    deallocate(face_selector_ns)
+    deallocate(height)
+    deallocate(map_w2)
+    deallocate(map_wt)
+    deallocate(map_2d)
+
+  end subroutine test_all
+
+end module convert_w2_wind_kernel_mod_test
+
+
