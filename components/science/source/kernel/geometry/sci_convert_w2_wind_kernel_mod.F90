@@ -118,14 +118,15 @@ subroutine sci_convert_w2_wind_code(nlayers,                                   &
 
   ! Internal variables
   integer(kind=i_def) :: j, k, df
+  real(kind=r_def) :: u_above, v_above, u_below, v_below
   real(kind=r_def), dimension(nlayers+1) :: rmult_wt
   integer(kind=i_def), parameter :: bt = 1, tp = 2
 
-  rmult_wt(1) = 1.0_r_def
-  rmult_wt(2:nlayers) = 0.5_r_def
-  rmult_wt(nlayers+1) = 1.0_r_def
-
   if (prog_to_phys) then
+    rmult_wt(1) = 1.0_r_def
+    rmult_wt(2:nlayers) = 0.5_r_def
+    rmult_wt(nlayers+1) = 1.0_r_def
+
     ! Calculate horizontal component
     do j = 1, ABS(face_selector_ew(map_2d(1))) + ABS(face_selector_ns(map_2d(1)))
       df = face_from_face_selector(j, face_selector_ew(map_2d(1)), &
@@ -167,35 +168,31 @@ subroutine sci_convert_w2_wind_code(nlayers,                                   &
       end do
     end do
 
-    ! Calculate vertical component
-    u_out(map_w2(B):map_w2(B)+nlayers) = u_in(map_w2(B):map_w2(B)+nlayers)
-    ! Calculate contribution from above side of cell interface
-    do k = 1, nlayers
-      u_out(map_w2(B)+k-1) = u_out(map_w2(B)+k-1) -                          &
-        rmult_wt(k) * 0.5_r_def * (                                          &
-          ( u_in(map_w2(W)+k-1)*dA(map_w2(W)+k-1) +                          &
-            u_in(map_w2(E)+k-1)*dA(map_w2(E)+k-1)                            &
-          ) * dzdx1(map_wt(bt)+k-1) -                                        &
-          ( u_in(map_w2(S)+k-1)*dA(map_w2(S)+k-1) +                          &
-            u_in(map_w2(N)+k-1)*dA(map_w2(N)+k-1)                            &
-          ) * dzdx2(map_wt(bt)+k-1)                                          &
-        ) / detj_w2_above(map_w2(B)+k-1)
-    end do
-    ! Calculate contribution from below side of cell interface
-    do k = 1, nlayers
-      u_out(map_w2(T)+k-1) = u_out(map_w2(T)+k-1) -                          &
-        rmult_wt(k+1) * 0.5_r_def * (                                        &
-          ( u_in(map_w2(W)+k-1)*dA(map_w2(W)+k-1) +                          &
-            u_in(map_w2(E)+k-1)*dA(map_w2(E)+k-1)                            &
-          ) * dzdx1(map_wt(tp)+k-1) -                                        &
-          ( u_in(map_w2(S)+k-1)*dA(map_w2(S)+k-1) +                          &
-            u_in(map_w2(N)+k-1)*dA(map_w2(N)+k-1)                            &
-          ) * dzdx2(map_wt(tp)+k-1)                                          &
-        ) / detj_w2_below(map_w2(T)+k-1)
-    end do
-    u_out(map_w2(B):map_w2(B)+nlayers) =                                     &
-      u_out(map_w2(B):map_w2(B)+nlayers) / dzdx3_ov_detj(map_wt(bt):map_wt(bt)+nlayers)
+    ! Fix the values at the bottom and the top to 0
+    u_out(map_w2(B)) = 0.0_r_def
+    u_out(map_w2(T)+nlayers-1) = 0.0_r_def
 
+    ! Calculate the remaining vertical component
+    u_above = 0.25_r_def * ( u_in(map_w2(W))*dA(map_w2(W)) +                   &
+                             u_in(map_w2(E))*dA(map_w2(E)) )
+    v_above = 0.25_r_def * ( u_in(map_w2(S))*dA(map_w2(S)) +                   &
+                             u_in(map_w2(N))*dA(map_w2(N)) )
+    do k = 2, nlayers
+      u_below = u_above
+      v_below = v_above
+      u_above = 0.25_r_def * ( u_in(map_w2(W)+k-1)*dA(map_w2(W)+k-1) +         &
+                               u_in(map_w2(E)+k-1)*dA(map_w2(E)+k-1) )
+      v_above = 0.25_r_def * ( u_in(map_w2(S)+k-1)*dA(map_w2(S)+k-1) +         &
+                               u_in(map_w2(N)+k-1)*dA(map_w2(N)+k-1) )
+      u_out(map_w2(B)+k-1) = ( u_in(map_w2(B)+k-1)                             &
+        ! Calculate contribution from above side of cell interface
+        - ( u_above * dzdx1(map_wt(1)+k-1)                                     &
+          - v_above * dzdx2(map_wt(1)+k-1) ) / detj_w2_above(map_w2(B)+k-1)    &
+        ! Calculate contribution from below side of cell interface
+        - ( u_below * dzdx1(map_wt(1)+k-1)                                     &
+          - v_below * dzdx2(map_wt(1)+k-1) ) / detj_w2_below(map_w2(B)+k-1) )  &
+        / dzdx3_ov_detj(map_wt(1)+k-1)
+    end  do
   end if
 
 end subroutine sci_convert_w2_wind_code
